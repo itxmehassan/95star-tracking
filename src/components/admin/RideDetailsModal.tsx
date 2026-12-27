@@ -410,61 +410,108 @@ export default function RideDetailsModal({ ride, onClose, onRideUpdated, onOpenA
 
           {/* Status Timeline & Exact Timestamps */}
           <div>
-            <div className="flex items-center justify-between mb-3">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
-                <Clock className="w-4 h-4 text-slate-500" />
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 mb-3.5">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-[#0c2459] flex items-center gap-1.5">
+                <Clock className="w-4 h-4 text-[#0d3b8c]" />
                 <span>Status Timeline & Durations</span>
               </h4>
-              <span className="text-[11px] text-slate-400">Server-Authoritative Timestamps</span>
+              <span className="text-[11px] font-medium text-slate-500">Server-Authoritative Timestamps</span>
             </div>
 
-            <div className="border border-slate-200 rounded-xl overflow-hidden">
-              <div className="divide-y divide-slate-100">
-                {STATUS_SEQUENCE.map((statusKey, index) => {
-                  const event = (currentRide.events || []).find(e => e.status === statusKey);
-                  const isCurrent = currentRide.currentStatus === statusKey;
-                  const isRideDone = currentRide.currentStatus === 'done';
-                  const isDoneStage = statusKey === 'done';
-                  
-                  // Use recorded event timestamp or fallback to completedAt if ride is done and this is done stage
-                  const recordedTime = event?.startedAt || (isDoneStage && isRideDone && currentRide.completedAt ? currentRide.completedAt : undefined);
-                  const hasTimestamp = !!recordedTime;
-                  const isNotRecorded = isRideDone && !hasTimestamp;
+            <div className="flex flex-col">
+              {STATUS_SEQUENCE.map((statusKey, index) => {
+                const event = (currentRide.events || []).find(e => e.status === statusKey);
+                const isCurrent = currentRide.currentStatus === statusKey;
+                const isRideDone = currentRide.currentStatus === 'done';
+                const isDoneStage = statusKey === 'done';
+                
+                // Use recorded event timestamp or fallback to completedAt if ride is done and this is done stage
+                const recordedTime = event?.startedAt || (isDoneStage && isRideDone && currentRide.completedAt ? currentRide.completedAt : undefined);
+                const hasTimestamp = !!recordedTime;
+                const isNotRecorded = isRideDone && !hasTimestamp;
 
-                  return (
-                    <div 
-                      key={statusKey}
-                      className={`p-3.5 transition ${
-                        isCurrent 
-                          ? 'bg-blue-50/40 font-medium' 
-                          : hasTimestamp 
-                          ? 'bg-white' 
-                          : isNotRecorded
-                          ? 'bg-slate-50/30 opacity-75'
-                          : 'bg-slate-50/40 opacity-55'
-                      }`}
-                    >
-                      <div className="flex items-start sm:items-center justify-between gap-4">
-                        <div className="flex items-center gap-3">
-                          <div className="shrink-0 mt-0.5 sm:mt-0">
-                            {hasTimestamp ? (
-                              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                            ) : isCurrent ? (
-                              <div className="w-4 h-4 rounded-full border-2 border-blue-600 flex items-center justify-center">
-                                <div className="w-1.5 h-1.5 rounded-full bg-blue-600 animate-pulse" />
-                              </div>
-                            ) : isNotRecorded ? (
-                              <MinusCircle className="w-4 h-4 text-slate-300" />
-                            ) : (
-                              <Circle className="w-4 h-4 text-slate-300" />
-                            )}
-                          </div>
+                const isActiveStage = isCurrent && !isRideDone;
+                const isCompletedStage = hasTimestamp && !isActiveStage;
+                const isLast = index === STATUS_SEQUENCE.length - 1;
 
-                          <div>
-                            <span className="text-xs font-bold text-slate-900 block">
+                const prevStatusKey = index > 0 ? STATUS_SEQUENCE[index - 1] : null;
+                const prevEvent = prevStatusKey ? (currentRide.events || []).find(e => e.status === prevStatusKey) : null;
+                const prevRecorded = prevEvent?.startedAt || (prevStatusKey === 'done' && isRideDone && currentRide.completedAt ? currentRide.completedAt : undefined);
+                const prevLineClass = prevStatusKey === currentRide.currentStatus && !isRideDone
+                  ? 'bg-blue-300'
+                  : prevRecorded
+                  ? 'bg-emerald-300'
+                  : 'bg-slate-200';
+                const currLineClass = isActiveStage
+                  ? 'bg-blue-300'
+                  : isCompletedStage
+                  ? 'bg-emerald-300'
+                  : 'bg-slate-200';
+
+                return (
+                  <div key={statusKey} className="flex items-stretch gap-3">
+                    {/* Left Vertical Progression Track */}
+                    <div className="w-7 sm:w-8 shrink-0 flex flex-col items-center">
+                      {index > 0 ? (
+                        <div className={`w-0.5 h-3.5 ${prevLineClass}`} />
+                      ) : (
+                        <div className="h-3.5" />
+                      )}
+
+                      <div
+                        className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                          isActiveStage
+                            ? 'bg-[#0c2459] text-white ring-4 ring-blue-100'
+                            : isCompletedStage
+                            ? 'bg-emerald-600 text-white'
+                            : isNotRecorded
+                            ? 'bg-white border border-slate-300 text-slate-400'
+                            : 'bg-white border border-slate-300 text-slate-300'
+                        }`}
+                      >
+                        {isActiveStage ? (
+                          <div className="w-2.5 h-2.5 rounded-full bg-white" />
+                        ) : isCompletedStage ? (
+                          <CheckCircle2 className="w-4 h-4" />
+                        ) : isNotRecorded ? (
+                          <MinusCircle className="w-4 h-4" />
+                        ) : (
+                          <Circle className="w-3.5 h-3.5" />
+                        )}
+                      </div>
+
+                      {!isLast && (
+                        <div className={`w-0.5 flex-1 min-h-3 ${currLineClass}`} />
+                      )}
+                    </div>
+
+                    {/* Individual Stage Card */}
+                    <div className={`flex-1 min-w-0 ${!isLast ? 'pb-2.5 sm:pb-3' : ''}`}>
+                      <div
+                        className={`rounded-xl border px-3.5 py-3 sm:px-4 sm:py-3.5 transition-colors ${
+                          isActiveStage
+                            ? 'bg-[#dbeafe] border-[#6094ef]'
+                            : isCompletedStage
+                            ? 'bg-emerald-50/90 border-emerald-300'
+                            : isNotRecorded
+                            ? 'bg-slate-200/70 border-slate-300'
+                            : 'bg-slate-200/65 border-slate-300'
+                        }`}
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 sm:gap-4">
+                          <div className="min-w-0">
+                            <span
+                              className={`text-xs sm:text-[13px] block leading-snug ${
+                                isActiveStage
+                                  ? 'font-bold text-[#0c2459]'
+                                  : isCompletedStage
+                                  ? 'font-bold text-slate-900'
+                                  : 'font-semibold text-slate-700'
+                              }`}
+                            >
                               {index + 1}. {STATUS_LABELS[statusKey]}
                             </span>
-                            <span className="text-[11px] text-slate-500 block sm:hidden mt-0.5">
+                            <span className="text-[11px] text-slate-500 font-mono tabular-nums block sm:hidden mt-0.5">
                               {hasTimestamp 
                                 ? `Start: ${formatDateTime(recordedTime)}` 
                                 : isCurrent 
@@ -474,53 +521,60 @@ export default function RideDetailsModal({ ride, onClose, onRideUpdated, onOpenA
                                 : 'Pending'}
                             </span>
                           </div>
-                        </div>
 
-                        <div className="text-right shrink-0">
-                          {hasTimestamp ? (
-                            <div className="space-y-0.5">
-                              <div className="text-xs font-mono text-slate-800">
-                                {formatDateTime(recordedTime)}
-                              </div>
-                              {event?.endedAt && event.durationSeconds !== undefined && event.status !== 'done' && (
-                                <div className="text-[11px] text-slate-500 font-semibold">
-                                  Duration: {formatDuration(event.durationSeconds)}
+                          <div className="sm:text-right shrink-0 hidden sm:block">
+                            {hasTimestamp ? (
+                              <div className="space-y-0.5">
+                                <div className={`text-xs font-mono tabular-nums ${isActiveStage ? 'text-[#0c2459] font-semibold' : 'text-slate-800'}`}>
+                                  {formatDateTime(recordedTime)}
                                 </div>
-                              )}
+                                {event?.endedAt && event.durationSeconds !== undefined && event.status !== 'done' && (
+                                  <div className="text-[11px] text-slate-600 font-semibold tabular-nums">
+                                    Duration: {formatDuration(event.durationSeconds)}
+                                  </div>
+                                )}
+                              </div>
+                            ) : isCurrent ? (
+                              <span className="inline-block text-[11px] font-semibold text-[#0c2459] bg-blue-100/90 border border-blue-200 px-2.5 py-0.5 rounded-md">
+                                Active Now
+                              </span>
+                            ) : isNotRecorded ? (
+                              <span className="text-xs text-slate-400 italic">
+                                Not recorded
+                              </span>
+                            ) : (
+                              <span className="text-xs font-medium text-slate-500">
+                                Pending
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Mobile Duration / Status readout when timestamp exists */}
+                          {hasTimestamp && event?.endedAt && event.durationSeconds !== undefined && event.status !== 'done' && (
+                            <div className="sm:hidden text-[11px] text-slate-600 font-semibold tabular-nums">
+                              Duration: {formatDuration(event.durationSeconds)}
                             </div>
-                          ) : isCurrent ? (
-                            <span className="text-xs font-semibold text-blue-600 bg-blue-50 px-2 py-0.5 rounded">
-                              Active Now
-                            </span>
-                          ) : isNotRecorded ? (
-                            <span className="text-xs text-slate-400 italic">
-                              Not recorded
-                            </span>
-                          ) : (
-                            <span className="text-xs text-slate-400">
-                              Pending
-                            </span>
                           )}
                         </div>
-                      </div>
 
-                      {/* Driver Note Display */}
-                      {event?.comment && (
-                        <div className="mt-2 ml-7 p-2 rounded-lg bg-amber-50/90 border border-amber-200/80 text-xs text-amber-950 flex items-start gap-1.5">
-                          <MessageSquare className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" />
-                          <div>
-                            <span className="font-bold text-[11px] text-amber-900 flex items-center gap-1">
-                              <span>Driver Note</span>
-                              {event.driverName && <span className="font-normal text-amber-800">({event.driverName})</span>}:
-                            </span>
-                            <p className="text-xs text-amber-950 font-normal leading-relaxed mt-0.5">{event.comment}</p>
+                        {/* Driver Note Display */}
+                        {event?.comment && (
+                          <div className="mt-2.5 p-2.5 rounded-lg bg-amber-50/90 border border-amber-200/80 text-xs text-amber-950 flex items-start gap-2">
+                            <MessageSquare className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" />
+                            <div className="min-w-0">
+                              <span className="font-bold text-[11px] text-amber-900 flex flex-wrap items-center gap-1">
+                                <span>Driver Note</span>
+                                {event.driverName && <span className="font-normal text-amber-800">({event.driverName})</span>}:
+                              </span>
+                              <p className="text-xs text-amber-950 font-normal leading-relaxed mt-0.5 break-words">{event.comment}</p>
+                            </div>
                           </div>
-                        </div>
-                      )}
+                        )}
+                      </div>
                     </div>
-                  );
-                })}
-              </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
 

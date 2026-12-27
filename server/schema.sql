@@ -136,3 +136,28 @@ BEGIN
         CREATE POLICY service_role_all_system_settings ON system_settings FOR ALL USING (true) WITH CHECK (true);
     END IF;
 END $$;
+
+-- 7. AFFILIATES & PARTNERS TABLE (Additive, non-destructive)
+CREATE TABLE IF NOT EXISTS affiliates (
+    id VARCHAR(100) PRIMARY KEY,
+    name VARCHAR(255) NOT NULL,
+    phone VARCHAR(50),
+    email VARCHAR(255),
+    company VARCHAR(255),
+    notes TEXT,
+    active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_affiliates_active ON affiliates(active);
+CREATE INDEX IF NOT EXISTS idx_affiliates_name ON affiliates(name);
+
+ALTER TABLE affiliates ENABLE ROW LEVEL SECURITY;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE policyname = 'service_role_all_affiliates') THEN
+        CREATE POLICY service_role_all_affiliates ON affiliates FOR ALL USING (true) WITH CHECK (true);
+    END IF;
+END $$;

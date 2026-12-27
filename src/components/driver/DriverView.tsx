@@ -246,86 +246,122 @@ export default function DriverView({ token }: DriverViewProps) {
         )}
 
         {/* 6-Step Status Checklist with Exact Timestamps & Driver Notes */}
-        <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs space-y-3">
-          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs space-y-4">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-[#0c2459]">
             Status Progression Sequence
           </h3>
 
-          <div className="divide-y divide-slate-100">
+          <div className="flex flex-col">
             {STATUS_SEQUENCE.map((statusKey, index) => {
               const isPast = currentIndex >= index;
               const isCurrent = ride.currentStatus === statusKey;
               const isNext = !isPast && nextStatus === statusKey;
+              const isLast = index === STATUS_SEQUENCE.length - 1;
 
               const matchingEvent = (events || []).find((e: RideStatusEvent) => e.status === statusKey);
               const eventTime = matchingEvent?.startedAt ? formatStepTime(matchingEvent.startedAt) : null;
               const stepComment = matchingEvent?.comment;
 
+              const prevIsPast = index > 0 && currentIndex >= index - 1;
+              const prevIsNext = index > 0 && !prevIsPast && nextStatus === STATUS_SEQUENCE[index - 1];
+              const prevLineClass = prevIsPast ? 'bg-emerald-300' : prevIsNext ? 'bg-blue-300' : 'bg-slate-200';
+              const currLineClass = isPast ? 'bg-emerald-300' : isNext ? 'bg-blue-300' : 'bg-slate-200';
+
               return (
-                <div 
-                  key={statusKey} 
-                  className={`py-3 transition ${
-                    isCurrent 
-                      ? 'font-bold text-slate-900' 
-                      : isPast 
-                      ? 'text-slate-800' 
-                      : isNext 
-                      ? 'text-slate-900 font-semibold' 
-                      : 'text-slate-400'
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-3">
-                      <div className="shrink-0">
-                        {isPast ? (
-                          <CheckCircle2 className="w-5 h-5 text-emerald-600" />
-                        ) : isNext ? (
-                          <div className="w-5 h-5 rounded-full border-2 border-slate-900 flex items-center justify-center">
-                            <div className="w-2 h-2 rounded-full bg-slate-900 animate-ping" />
-                          </div>
-                        ) : (
-                          <Circle className="w-5 h-5 text-slate-300" />
-                        )}
-                      </div>
-                      <div>
-                        <span className="text-xs block">
-                          {index + 1}. {STATUS_LABELS[statusKey]}
-                        </span>
-                        {eventTime && (
-                          <span className="text-[11px] text-blue-600 font-mono font-medium block mt-0.5">
-                            time {eventTime}
-                          </span>
-                        )}
-                      </div>
+                <div key={statusKey} className="flex items-stretch gap-3">
+                  {/* Left Vertical Progression Track */}
+                  <div className="w-7 sm:w-8 shrink-0 flex flex-col items-center">
+                    {index > 0 ? (
+                      <div className={`w-0.5 h-3.5 ${prevLineClass}`} />
+                    ) : (
+                      <div className="h-3.5" />
+                    )}
+
+                    <div
+                      className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                        isPast
+                          ? 'bg-emerald-600 text-white'
+                          : isNext
+                          ? 'bg-[#0c2459] text-white ring-4 ring-blue-100'
+                          : 'bg-white text-slate-300 border border-slate-300'
+                      }`}
+                    >
+                      {isPast ? (
+                        <CheckCircle2 className="w-4 h-4" />
+                      ) : isNext ? (
+                        <div className="w-2.5 h-2.5 rounded-full bg-white" />
+                      ) : (
+                        <Circle className="w-3.5 h-3.5" />
+                      )}
                     </div>
 
-                    <div>
-                      {isPast ? (
-                        <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-100">
-                          Completed
-                        </span>
-                      ) : isNext ? (
-                        <span className="text-[10px] font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded-full border border-slate-200">
-                          Next Up
-                        </span>
-                      ) : (
-                        <span className="text-[10px] text-slate-400">
-                          Pending
-                        </span>
+                    {!isLast && (
+                      <div className={`w-0.5 flex-1 min-h-3 ${currLineClass}`} />
+                    )}
+                  </div>
+
+                  {/* Individual Stage Card */}
+                  <div className={`flex-1 min-w-0 ${!isLast ? 'pb-2.5 sm:pb-3' : ''}`}>
+                    <div
+                      className={`rounded-xl border px-3.5 py-3 sm:px-4 sm:py-3.5 transition-colors ${
+                        isNext
+                          ? 'bg-[#dbeafe] border-[#6094ef]'
+                          : isPast
+                          ? isCurrent
+                            ? 'bg-emerald-100/80 border-emerald-400'
+                            : 'bg-emerald-50/90 border-emerald-300'
+                          : 'bg-slate-200/65 border-slate-300'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <span
+                            className={`text-xs sm:text-[13px] block leading-snug ${
+                              isNext
+                                ? 'font-bold text-[#0c2459]'
+                                : isPast
+                                ? 'font-bold text-slate-900'
+                                : 'font-medium text-slate-700'
+                            }`}
+                          >
+                            {index + 1}. {STATUS_LABELS[statusKey]}
+                          </span>
+                          {eventTime && (
+                            <span className="text-[11px] text-[#0d3b8c] font-mono tabular-nums font-medium block mt-0.5">
+                              time {eventTime}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="shrink-0">
+                          {isPast ? (
+                            <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-md border border-emerald-200/80 whitespace-nowrap">
+                              Completed
+                            </span>
+                          ) : isNext ? (
+                            <span className="text-[10px] font-bold text-[#0c2459] bg-blue-100/90 px-2.5 py-0.5 rounded-md border border-blue-200 whitespace-nowrap">
+                              Next Up
+                            </span>
+                          ) : (
+                            <span className="text-[10px] font-medium text-slate-400 whitespace-nowrap">
+                              Pending
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Driver Note Display */}
+                      {stepComment && (
+                        <div className="mt-2.5 p-2.5 rounded-lg bg-amber-50/90 border border-amber-200/80 text-xs text-amber-950 flex items-start gap-2">
+                          <MessageSquare className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" />
+                          <div className="min-w-0">
+                            <span className="font-bold text-[11px] text-amber-900 block">Driver Note:</span>
+                            <p className="text-xs text-amber-900 font-normal leading-relaxed break-words">{stepComment}</p>
+                          </div>
+                        </div>
                       )}
                     </div>
                   </div>
-
-                  {/* Driver Note Display */}
-                  {stepComment && (
-                    <div className="mt-2 ml-8 p-2 rounded-lg bg-amber-50/80 border border-amber-200/70 text-xs text-amber-950 flex items-start gap-1.5">
-                      <MessageSquare className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" />
-                      <div>
-                        <span className="font-bold text-[11px] text-amber-900 block">Driver Note:</span>
-                        <p className="text-xs text-amber-900 font-normal leading-relaxed">{stepComment}</p>
-                      </div>
-                    </div>
-                  )}
                 </div>
               );
             })}

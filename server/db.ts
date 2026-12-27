@@ -200,6 +200,9 @@ class RideDatabase {
   private lastSupabaseSync: string | null = null;
   private supabaseEventTable: 'ride_status_events' | 'ride_events' | null = null;
   private supabaseEventExtendedCols = true;
+  private supabaseAffiliateStorage: 'table' | 'settings' | 'missing' | null = null;
+  private supabaseAffiliateHasUpdatedAt = true;
+  private affiliateWriteQueue: Promise<any> = Promise.resolve();
 
   constructor() {
     this.ensureDataDirectory();
@@ -330,6 +333,28 @@ class RideDatabase {
         }
       } catch (err) {
         console.warn('[Database] Firestore drivers sync error:', err);
+      }
+
+      // 3.5. Fetch Affiliates from Cloud Firestore
+      try {
+        const affiliatesRef = collection(fsDb, 'affiliates');
+        const affiliatesSnap = await getDocs(affiliatesRef);
+        if (!affiliatesSnap.empty) {
+          for (const docSnap of affiliatesSnap.docs) {
+            const a = this.rowToAffiliate({ id: docSnap.id, ...docSnap.data() });
+            if (a) {
+              this.mergeAffiliateIntoMap(a);
+            }
+          }
+          console.log(`[Database] Synced ${affiliatesSnap.size} affiliates from Firestore.`);
+        } else if (this.affiliates.size > 0) {
+          for (const a of this.affiliates.values()) {
+            await this.writeAffiliateToFirestore(a);
+          }
+          console.log(`[Database] Uploaded ${this.affiliates.size} existing affiliates to Firestore.`);
+        }
+      } catch (err) {
+        console.warn('[Database] Firestore affiliates sync error:', err);
       }
 
       // 4. Fetch Rides from Cloud Firestore
@@ -485,36 +510,48 @@ class RideDatabase {
   }
 
   /**
-   * Helper to sync an affiliate to Firestore
+   * Helper to sync an affiliate to Firestore with detailed result
    */
-  public async syncAffiliateToFirestore(affiliate: Affiliate): Promise<boolean> {
+  private async writeAffiliateToFirestore(affiliate: Affiliate): Promise<{ success: boolean; error?: string }> {
     try {
       const fsDb = getFirestoreServer();
-      if (!fsDb) return false;
+      if (!fsDb) return { success: false, error: 'Firestore not initialized' };
       const affRef = doc(fsDb, 'affiliates', affiliate.id);
       const sanitized = sanitizeForFirestore(affiliate);
       await setDoc(affRef, sanitized, { merge: true });
-      return true;
-    } catch (err) {
-      console.error(`[Database] Error saving affiliate ${affiliate.id} to Firestore:`, err);
-      return false;
+      return { success: true };
+    } catch (err: any) {
+      const msg = err?.message || String(err);
+      console.error(`[Database] Error saving affiliate ${affiliate.id} to Firestore:`, msg);
+      return { success: false, error: msg };
     }
   }
 
+  public async syncAffiliateToFirestore(affiliate: Affiliate): Promise<boolean> {
+    const res = await this.writeAffiliateToFirestore(affiliate);
+    return res.success;
+  }
+
   /**
-   * Helper to delete an affiliate from Firestore
+   * Helper to delete an affiliate from Firestore with detailed result
    */
-  public async deleteAffiliateFromFirestore(affiliateId: string): Promise<boolean> {
+  private async removeAffiliateFromFirestore(affiliateId: string): Promise<{ success: boolean; error?: string }> {
     try {
       const fsDb = getFirestoreServer();
-      if (!fsDb) return false;
+      if (!fsDb) return { success: false, error: 'Firestore not initialized' };
       const affRef = doc(fsDb, 'affiliates', affiliateId);
       await deleteDoc(affRef);
-      return true;
-    } catch (err) {
-      console.error(`[Database] Error deleting affiliate ${affiliateId} from Firestore:`, err);
-      return false;
+      return { success: true };
+    } catch (err: any) {
+      const msg = err?.message || String(err);
+      console.error(`[Database] Error deleting affiliate ${affiliateId} from Firestore:`, msg);
+      return { success: false, error: msg };
     }
+  }
+
+  public async deleteAffiliateFromFirestore(affiliateId: string): Promise<boolean> {
+    const res = await this.removeAffiliateFromFirestore(affiliateId);
+    return res.success;
   }
 
   /**
@@ -752,62 +789,304 @@ class RideDatabase {
     }
   }
 
-  /**
-   * Helper to sync an affiliate to Supabase
-   */
-  public async syncAffiliateToSupabase(affiliate: Affiliate): Promise<boolean> {
-    try {
-      const supabase = getSupabaseClient();
-      if (!supabase) return false;
+  private isMissingSupabaseTableError(error: any): boolean {
+    if (!error) return false;
+    const code = String(error.code || '');
+    const msg = String(error.message || '').toLowerCase();
+    return (
+      code === '42P01' ||
+      code === 'PGRST205' ||
+      msg.includes('could not find the table') ||
+      (msg.includes('relation') && msg.includes('does not exist'))
+    );
+  }
 
-      const row = {
-        id: affiliate.id,
-        name: affiliate.name,
-        phone: affiliate.phone || null,
-        email: affiliate.email || null,
-        company: affiliate.company || null,
-        notes: affiliate.notes || null,
-        active: affiliate.active,
-        created_at: affiliate.createdAt
-      };
+  private isMissingSupabaseColumnError(error: any, columnName: string): boolean {
+    if (!error) return false;
+    const code = String(error.code || '');
+    const msg = String(error.message || '').toLowerCase();
+    return (
+      (code === '42703' || code === 'PGRST204' || msg.includes('schema cache') || msg.includes('column')) &&
+      msg.includes(columnName.toLowerCase())
+    );
+  }
 
-      let { error } = await supabase.from('affiliates').upsert(row, { onConflict: 'id' });
-      if (error && error.message.includes('Could not find the table')) {
-        // Fallback to storing in system_settings
-        const allAffiliates = Array.from(this.affiliates.values());
-        await supabase.from('system_settings').upsert({
-          key: 'affiliates',
-          value: { affiliates: allAffiliates },
-          updated_at: new Date().toISOString()
-        }, { onConflict: 'key' });
-      }
+  private rowToAffiliate(row: any): Affiliate | null {
+    if (!row || !row.id || !row.name) return null;
+    return {
+      id: String(row.id),
+      name: String(row.name),
+      phone: row.phone ? String(row.phone) : undefined,
+      email: row.email ? String(row.email) : undefined,
+      company: row.company ? String(row.company) : undefined,
+      notes: row.notes ? String(row.notes) : undefined,
+      active: row.active !== undefined ? Boolean(row.active) : true,
+      createdAt: row.created_at || row.createdAt || new Date().toISOString(),
+      updatedAt: row.updated_at || row.updatedAt || undefined
+    };
+  }
+
+  private affiliateTimestamp(a: Affiliate): number {
+    return new Date(a.updatedAt || a.createdAt || 0).getTime() || 0;
+  }
+
+  private mergeAffiliateIntoMap(affiliate: Affiliate, targetMap: Map<string, Affiliate> = this.affiliates): boolean {
+    const existing = targetMap.get(affiliate.id);
+    if (!existing) {
+      targetMap.set(affiliate.id, affiliate);
       return true;
-    } catch {
-      return false;
+    }
+    const existingTime = this.affiliateTimestamp(existing);
+    const incomingTime = this.affiliateTimestamp(affiliate);
+    if (incomingTime > existingTime) {
+      targetMap.set(affiliate.id, { ...existing, ...affiliate });
+      return true;
+    }
+    if (incomingTime === existingTime) {
+      const merged: Affiliate = { ...existing, ...affiliate };
+      if (JSON.stringify(merged) !== JSON.stringify(existing)) {
+        targetMap.set(affiliate.id, merged);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private runAffiliateWriteSerialized<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.affiliateWriteQueue.then(fn, fn);
+    this.affiliateWriteQueue = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
+
+  private async readAffiliatesFromSupabaseSettings(
+    supabase: any
+  ): Promise<{ affiliates: Affiliate[]; error?: string; tableMissing?: boolean }> {
+    try {
+      const { data, error } = await supabase
+        .from('system_settings')
+        .select('value')
+        .eq('key', 'affiliates')
+        .maybeSingle();
+
+      if (error) {
+        return {
+          affiliates: [],
+          error: error.message,
+          tableMissing: this.isMissingSupabaseTableError(error)
+        };
+      }
+
+      const rawList = data?.value?.affiliates;
+      if (!Array.isArray(rawList)) {
+        return { affiliates: [] };
+      }
+
+      const parsed: Affiliate[] = [];
+      for (const item of rawList) {
+        const aff = this.rowToAffiliate(item);
+        if (aff) parsed.push(aff);
+      }
+      return { affiliates: parsed };
+    } catch (err: any) {
+      return { affiliates: [], error: err?.message || String(err) };
     }
   }
 
-  /**
-   * Helper to delete an affiliate from Supabase
-   */
-  public async deleteAffiliateFromSupabase(affiliateId: string): Promise<boolean> {
-    try {
-      const supabase = getSupabaseClient();
-      if (!supabase) return false;
-
-      let { error } = await supabase.from('affiliates').delete().eq('id', affiliateId);
-      if (error && error.message.includes('Could not find the table')) {
-        const allAffiliates = Array.from(this.affiliates.values());
-        await supabase.from('system_settings').upsert({
-          key: 'affiliates',
-          value: { affiliates: allAffiliates },
-          updated_at: new Date().toISOString()
-        }, { onConflict: 'key' });
+  private async writeAffiliatesListToSupabaseSettings(
+    supabase: any,
+    options: { upsertAffiliate?: Affiliate; deleteId?: string; includeInMemory?: boolean }
+  ): Promise<{ success: boolean; error?: string; tableMissing?: boolean }> {
+    const readRes = await this.readAffiliatesFromSupabaseSettings(supabase);
+    if (readRes.error) {
+      if (readRes.tableMissing) {
+        return { success: false, error: readRes.error, tableMissing: true };
       }
-      return true;
-    } catch {
-      return false;
+      console.error('[Database] Failed reading existing affiliates from Supabase system_settings before write:', readRes.error);
+      return { success: false, error: readRes.error };
     }
+
+    const mergedMap = new Map<string, Affiliate>();
+    for (const existingAff of readRes.affiliates) {
+      if (options.deleteId && existingAff.id === options.deleteId) continue;
+      this.mergeAffiliateIntoMap(existingAff, mergedMap);
+    }
+
+    if (options.includeInMemory) {
+      for (const memAff of this.affiliates.values()) {
+        if (options.deleteId && memAff.id === options.deleteId) continue;
+        this.mergeAffiliateIntoMap(memAff, mergedMap);
+      }
+    }
+
+    if (options.upsertAffiliate) {
+      mergedMap.set(options.upsertAffiliate.id, options.upsertAffiliate);
+    }
+
+    if (options.deleteId) {
+      mergedMap.delete(options.deleteId);
+    }
+
+    const mergedList = Array.from(mergedMap.values()).sort((a, b) => a.name.localeCompare(b.name));
+
+    const { error: upsertErr } = await supabase.from('system_settings').upsert(
+      {
+        key: 'affiliates',
+        value: { affiliates: mergedList },
+        updated_at: new Date().toISOString()
+      },
+      { onConflict: 'key' }
+    );
+
+    if (upsertErr) {
+      console.error('[Database] Error saving affiliates to Supabase system_settings:', upsertErr.message);
+      return { success: false, error: upsertErr.message };
+    }
+
+    // Preserve any previously saved affiliates discovered in Supabase inside local memory
+    for (const aff of mergedList) {
+      if (options.deleteId && aff.id === options.deleteId) continue;
+      this.mergeAffiliateIntoMap(aff, this.affiliates);
+    }
+
+    return { success: true };
+  }
+
+  /**
+   * Helper to write an affiliate to Supabase (uses affiliates table if present,
+   * otherwise performs a safe, serialized read-merge-write in system_settings).
+   */
+  private async writeAffiliateToSupabase(
+    affiliate: Affiliate
+  ): Promise<{ success: boolean; error?: string; tableMissing?: boolean }> {
+    return this.runAffiliateWriteSerialized(async () => {
+      try {
+        const supabase = getSupabaseClient();
+        if (!supabase) return { success: false, error: 'Supabase client not configured' };
+
+        if (this.supabaseAffiliateStorage !== 'settings') {
+          const buildRow = (withUpdatedAt: boolean) => {
+            const row: Record<string, any> = {
+              id: affiliate.id,
+              name: affiliate.name,
+              phone: affiliate.phone || null,
+              email: affiliate.email || null,
+              company: affiliate.company || null,
+              notes: affiliate.notes || null,
+              active: affiliate.active,
+              created_at: affiliate.createdAt
+            };
+            if (withUpdatedAt && affiliate.updatedAt) {
+              row.updated_at = affiliate.updatedAt;
+            }
+            return row;
+          };
+
+          let { error } = await supabase
+            .from('affiliates')
+            .upsert(buildRow(this.supabaseAffiliateHasUpdatedAt), { onConflict: 'id' });
+
+          if (error && this.supabaseAffiliateHasUpdatedAt && !this.isMissingSupabaseTableError(error) && this.isMissingSupabaseColumnError(error, 'updated_at')) {
+            this.supabaseAffiliateHasUpdatedAt = false;
+            const retry = await supabase.from('affiliates').upsert(buildRow(false), { onConflict: 'id' });
+            error = retry.error;
+          }
+
+          if (!error) {
+            this.supabaseAffiliateStorage = 'table';
+            return { success: true };
+          }
+
+          if (this.isMissingSupabaseTableError(error)) {
+            this.supabaseAffiliateStorage = 'settings';
+          } else {
+            console.error(`[Database] Error saving affiliate ${affiliate.id} to Supabase:`, error.message);
+            return { success: false, error: error.message };
+          }
+        }
+
+        // Safe serialized read-merge-write fallback to system_settings
+        const fallbackRes = await this.writeAffiliatesListToSupabaseSettings(supabase, {
+          upsertAffiliate: affiliate,
+          includeInMemory: true
+        });
+        if (fallbackRes.tableMissing) {
+          this.supabaseAffiliateStorage = 'missing';
+          return {
+            success: false,
+            tableMissing: true,
+            error: "Supabase is missing the 'affiliates' table (and 'system_settings' fallback table). Run the CREATE TABLE IF NOT EXISTS affiliates SQL from server/schema.sql in your Supabase SQL Editor."
+          };
+        }
+        return fallbackRes;
+      } catch (err: any) {
+        const msg = err?.message || String(err);
+        console.error(`[Database] Exception saving affiliate ${affiliate.id} to Supabase:`, msg);
+        return { success: false, error: msg };
+      }
+    });
+  }
+
+  public async syncAffiliateToSupabase(affiliate: Affiliate): Promise<boolean> {
+    const res = await this.writeAffiliateToSupabase(affiliate);
+    return res.success;
+  }
+
+  /**
+   * Helper to delete an affiliate from Supabase with detailed result
+   */
+  private async removeAffiliateFromSupabase(
+    affiliateId: string
+  ): Promise<{ success: boolean; error?: string; tableMissing?: boolean }> {
+    return this.runAffiliateWriteSerialized(async () => {
+      try {
+        const supabase = getSupabaseClient();
+        if (!supabase) return { success: false, error: 'Supabase client not configured' };
+
+        if (this.supabaseAffiliateStorage !== 'settings') {
+          const { error } = await supabase.from('affiliates').delete().eq('id', affiliateId);
+
+          if (!error) {
+            this.supabaseAffiliateStorage = 'table';
+            // Also clean up if legacy fallback entry exists in system_settings
+            const settingsRes = await this.readAffiliatesFromSupabaseSettings(supabase);
+            if (!settingsRes.error && settingsRes.affiliates.some(a => a.id === affiliateId)) {
+              await this.writeAffiliatesListToSupabaseSettings(supabase, { deleteId: affiliateId });
+            }
+            return { success: true };
+          }
+
+          if (this.isMissingSupabaseTableError(error)) {
+            this.supabaseAffiliateStorage = 'settings';
+          } else {
+            console.error(`[Database] Error deleting affiliate ${affiliateId} from Supabase:`, error.message);
+            return { success: false, error: error.message };
+          }
+        }
+
+        const fallbackRes = await this.writeAffiliatesListToSupabaseSettings(supabase, { deleteId: affiliateId });
+        if (fallbackRes.tableMissing) {
+          this.supabaseAffiliateStorage = 'missing';
+          return {
+            success: false,
+            tableMissing: true,
+            error: "Supabase is missing the 'affiliates' table (and 'system_settings' fallback table)."
+          };
+        }
+        return fallbackRes;
+      } catch (err: any) {
+        const msg = err?.message || String(err);
+        console.error(`[Database] Exception deleting affiliate ${affiliateId} from Supabase:`, msg);
+        return { success: false, error: msg };
+      }
+    });
+  }
+
+  public async deleteAffiliateFromSupabase(affiliateId: string): Promise<boolean> {
+    const res = await this.removeAffiliateFromSupabase(affiliateId);
+    return res.success;
   }
 
   /**
@@ -1146,34 +1425,61 @@ class RideDatabase {
         console.warn('[Database] Supabase drivers fetch note:', err);
       }
 
-      // 3.5. Fetch Affiliates
+      // 3.5. Fetch Affiliates (supports dedicated 'affiliates' table and safe 'system_settings' fallback)
       try {
-        let affiliatesData: any[] | null = null;
         const resAff = await this.fetchAllSupabaseRows(supabase, 'affiliates');
         if (!resAff.error && Array.isArray(resAff.data)) {
-          affiliatesData = resAff.data;
-        } else {
-          const { data: affSettings } = await supabase.from('system_settings').select('value').eq('key', 'affiliates').single();
-          if (Array.isArray(affSettings?.value?.affiliates)) {
-            affiliatesData = affSettings.value.affiliates;
+          this.supabaseAffiliateStorage = 'table';
+          const tableIds = new Set<string>();
+          for (const row of resAff.data) {
+            const a = this.rowToAffiliate(row);
+            if (a) {
+              tableIds.add(a.id);
+              this.mergeAffiliateIntoMap(a);
+            }
           }
-        }
+          console.log(`[Database] Synced ${resAff.data.length} affiliates from Supabase table.`);
 
-        if (Array.isArray(affiliatesData) && affiliatesData.length > 0) {
-          for (const row of affiliatesData) {
-            const a: Affiliate = {
-              id: row.id,
-              name: row.name,
-              phone: row.phone || undefined,
-              email: row.email || undefined,
-              company: row.company || undefined,
-              notes: row.notes || undefined,
-              active: row.active !== undefined ? row.active : true,
-              createdAt: row.created_at || row.createdAt || new Date().toISOString()
-            };
-            this.affiliates.set(a.id, a);
+          // Merge any affiliates saved previously under system_settings fallback without losing them
+          const settingsRes = await this.readAffiliatesFromSupabaseSettings(supabase);
+          if (!settingsRes.error && settingsRes.affiliates.length > 0) {
+            for (const a of settingsRes.affiliates) {
+              this.mergeAffiliateIntoMap(a);
+            }
           }
-          console.log(`[Database] Synced ${affiliatesData.length} affiliates from Supabase.`);
+
+          // Push any local/fallback affiliates missing from the dedicated Supabase table
+          for (const a of this.affiliates.values()) {
+            if (!tableIds.has(a.id)) {
+              await this.writeAffiliateToSupabase(a);
+            }
+          }
+        } else if (this.isMissingSupabaseTableError(resAff.error)) {
+          this.supabaseAffiliateStorage = 'settings';
+          const settingsRes = await this.readAffiliatesFromSupabaseSettings(supabase);
+          if (settingsRes.tableMissing) {
+            this.supabaseAffiliateStorage = 'missing';
+            console.warn('[Database] Neither "affiliates" nor "system_settings" table exists in Supabase yet. Run server/schema.sql section 7 in Supabase SQL Editor to enable PostgreSQL affiliate storage.');
+          } else if (settingsRes.error) {
+            console.error('[Database] Supabase system_settings affiliates fetch error:', settingsRes.error);
+          } else {
+            const remoteIds = new Set<string>();
+            for (const a of settingsRes.affiliates) {
+              remoteIds.add(a.id);
+              this.mergeAffiliateIntoMap(a);
+            }
+            console.log(`[Database] Synced ${settingsRes.affiliates.length} affiliates from Supabase system_settings.`);
+
+            // Push any local affiliates missing from Supabase without overwriting remote ones
+            const hasUnsyncedLocal = Array.from(this.affiliates.keys()).some(id => !remoteIds.has(id));
+            if (hasUnsyncedLocal) {
+              await this.runAffiliateWriteSerialized(() =>
+                this.writeAffiliatesListToSupabaseSettings(supabase, { includeInMemory: true })
+              );
+            }
+          }
+        } else if (resAff.error) {
+          console.error('[Database] Supabase affiliates fetch error:', resAff.error.message);
         }
       } catch (err) {
         console.warn('[Database] Supabase affiliates fetch note:', err);
@@ -1915,12 +2221,92 @@ class RideDatabase {
     return Array.from(this.affiliates.values()).sort((a, b) => a.name.localeCompare(b.name));
   }
 
+  /**
+   * Retrieves affiliates directly from the active persistent database(s) and merges safely
+   * into memory so cold starts, multi-instance deployments, or delayed syncs never return an empty list.
+   */
+  async getAllAffiliatesSynced(): Promise<Affiliate[]> {
+    let changed = false;
+    const errors: string[] = [];
+
+    const supabaseConfigured = isSupabaseConfigured();
+    if (supabaseConfigured) {
+      const supabase = getSupabaseClient();
+      if (supabase) {
+        if (this.supabaseAffiliateStorage !== 'settings') {
+          const resAff = await this.fetchAllSupabaseRows(supabase, 'affiliates');
+          if (!resAff.error && Array.isArray(resAff.data)) {
+            this.supabaseAffiliateStorage = 'table';
+            for (const row of resAff.data) {
+              const a = this.rowToAffiliate(row);
+              if (a && this.mergeAffiliateIntoMap(a)) changed = true;
+            }
+          } else if (this.isMissingSupabaseTableError(resAff.error)) {
+            this.supabaseAffiliateStorage = 'settings';
+            const settingsRes = await this.readAffiliatesFromSupabaseSettings(supabase);
+            if (settingsRes.tableMissing) {
+              this.supabaseAffiliateStorage = 'missing';
+            } else if (settingsRes.error) {
+              errors.push(`Supabase: ${settingsRes.error}`);
+            } else {
+              for (const a of settingsRes.affiliates) {
+                if (this.mergeAffiliateIntoMap(a)) changed = true;
+              }
+            }
+          } else if (resAff.error) {
+            errors.push(`Supabase: ${resAff.error.message}`);
+            console.error('[Database] Live affiliate fetch from Supabase failed:', resAff.error.message);
+          }
+        } else {
+          const settingsRes = await this.readAffiliatesFromSupabaseSettings(supabase);
+          if (settingsRes.tableMissing) {
+            this.supabaseAffiliateStorage = 'missing';
+          } else if (settingsRes.error) {
+            errors.push(`Supabase: ${settingsRes.error}`);
+            console.error('[Database] Live affiliate fetch from Supabase system_settings failed:', settingsRes.error);
+          } else {
+            for (const a of settingsRes.affiliates) {
+              if (this.mergeAffiliateIntoMap(a)) changed = true;
+            }
+          }
+        }
+      }
+    }
+
+    const fsDb = getFirestoreServer();
+    if (fsDb) {
+      try {
+        const affiliatesSnap = await getDocs(collection(fsDb, 'affiliates'));
+        for (const docSnap of affiliatesSnap.docs) {
+          const a = this.rowToAffiliate({ id: docSnap.id, ...docSnap.data() });
+          if (a && this.mergeAffiliateIntoMap(a)) changed = true;
+        }
+      } catch (err: any) {
+        const msg = err?.message || String(err);
+        errors.push(`Firestore: ${msg}`);
+        console.error('[Database] Live affiliate fetch from Firestore failed:', msg);
+      }
+    }
+
+    if (changed) {
+      this.persistToDisk();
+    }
+
+    // Only throw if zero affiliates are cached AND every configured database actually errored
+    if (this.affiliates.size === 0 && errors.length > 0 && ((supabaseConfigured && !fsDb) || (!supabaseConfigured && fsDb) || errors.length >= 2)) {
+      throw new Error(`Failed to load affiliates from database (${errors.join('; ')})`);
+    }
+
+    return this.getAllAffiliates();
+  }
+
   getAffiliateById(id: string): Affiliate | null {
     return this.affiliates.get(id) || null;
   }
 
   async createAffiliate(data: { name: string; phone?: string; email?: string; company?: string; notes?: string }): Promise<Affiliate> {
     const id = `aff_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+    const now = new Date().toISOString();
     const affiliate: Affiliate = {
       id,
       name: data.name.trim(),
@@ -1929,32 +2315,111 @@ class RideDatabase {
       company: data.company?.trim() || undefined,
       notes: data.notes?.trim() || undefined,
       active: true,
-      createdAt: new Date().toISOString()
+      createdAt: now,
+      updatedAt: now
     };
+
+    const supabaseConfigured = isSupabaseConfigured();
+    const firestoreActive = Boolean(getFirestoreServer());
+    const errors: string[] = [];
+    let supabaseSaved = false;
+    let supabaseTableMissing = false;
+    let firestoreSaved = false;
+
+    if (supabaseConfigured) {
+      const spRes = await this.writeAffiliateToSupabase(affiliate);
+      supabaseSaved = spRes.success;
+      supabaseTableMissing = Boolean(spRes.tableMissing);
+      if (!spRes.success) {
+        errors.push(`Supabase: ${spRes.error || 'Unknown error'}`);
+        // If Supabase has a real error (not just missing tables while Firestore is active), fail immediately
+        if (!supabaseTableMissing || !firestoreActive) {
+          throw new Error(`Failed to permanently save affiliate to database (${errors.join('; ')})`);
+        }
+      }
+    }
+
+    if (firestoreActive) {
+      const fsRes = await this.writeAffiliateToFirestore(affiliate);
+      firestoreSaved = fsRes.success;
+      if (!fsRes.success) {
+        errors.push(`Firestore: ${fsRes.error || 'Unknown error'}`);
+        if (!supabaseSaved) {
+          throw new Error(`Failed to permanently save affiliate to database (${errors.join('; ')})`);
+        }
+      }
+    }
+
+    if (supabaseConfigured && !supabaseSaved && !firestoreSaved) {
+      throw new Error(`Failed to permanently save affiliate to database (${errors.join('; ')})`);
+    }
+
     this.affiliates.set(id, affiliate);
-    this.persistToDisk();
-    await Promise.all([
-      this.syncAffiliateToSupabase(affiliate),
-      this.syncAffiliateToFirestore(affiliate)
-    ]);
+    const diskSaved = this.persistToDisk();
+
+    if (!supabaseConfigured && !firestoreActive && !diskSaved) {
+      this.affiliates.delete(id);
+      throw new Error('Failed to save affiliate to persistent storage.');
+    }
+
+    console.log(`[Database] Permanently saved affiliate "${affiliate.name}" (${id}) — Supabase: ${supabaseConfigured ? (supabaseSaved ? 'saved' : supabaseTableMissing ? 'missing-table' : 'failed') : 'n/a'}, Firestore: ${firestoreActive ? (firestoreSaved ? 'saved' : 'failed') : 'n/a'}, Disk: ${diskSaved}`);
     return affiliate;
   }
 
   async updateAffiliate(id: string, data: Partial<Affiliate>): Promise<Affiliate | null> {
-    const affiliate = this.affiliates.get(id);
-    if (!affiliate) return null;
+    const existing = this.affiliates.get(id);
+    if (!existing) return null;
 
-    if (data.name !== undefined) affiliate.name = data.name.trim();
-    if (data.phone !== undefined) affiliate.phone = data.phone?.trim();
-    if (data.email !== undefined) affiliate.email = data.email?.trim();
-    if (data.company !== undefined) affiliate.company = data.company?.trim();
-    if (data.notes !== undefined) affiliate.notes = data.notes?.trim();
-    if (data.active !== undefined) affiliate.active = data.active;
-    affiliate.updatedAt = new Date().toISOString();
+    const updated: Affiliate = {
+      ...existing,
+      name: data.name !== undefined ? data.name.trim() : existing.name,
+      phone: data.phone !== undefined ? (data.phone?.trim() || undefined) : existing.phone,
+      email: data.email !== undefined ? (data.email?.trim() || undefined) : existing.email,
+      company: data.company !== undefined ? (data.company?.trim() || undefined) : existing.company,
+      notes: data.notes !== undefined ? (data.notes?.trim() || undefined) : existing.notes,
+      active: data.active !== undefined ? data.active : existing.active,
+      updatedAt: new Date().toISOString()
+    };
+
+    const supabaseConfigured = isSupabaseConfigured();
+    const firestoreActive = Boolean(getFirestoreServer());
+    const errors: string[] = [];
+    let supabaseSaved = false;
+    let supabaseTableMissing = false;
+    let firestoreSaved = false;
+
+    if (supabaseConfigured) {
+      const spRes = await this.writeAffiliateToSupabase(updated);
+      supabaseSaved = spRes.success;
+      supabaseTableMissing = Boolean(spRes.tableMissing);
+      if (!spRes.success) {
+        errors.push(`Supabase: ${spRes.error || 'Unknown error'}`);
+        if (!supabaseTableMissing || !firestoreActive) {
+          throw new Error(`Failed to permanently update affiliate in database (${errors.join('; ')})`);
+        }
+      }
+    }
+
+    if (firestoreActive) {
+      const fsRes = await this.writeAffiliateToFirestore(updated);
+      firestoreSaved = fsRes.success;
+      if (!fsRes.success) {
+        errors.push(`Firestore: ${fsRes.error || 'Unknown error'}`);
+        if (!supabaseSaved) {
+          throw new Error(`Failed to permanently update affiliate in database (${errors.join('; ')})`);
+        }
+      }
+    }
+
+    if (supabaseConfigured && !supabaseSaved && !firestoreSaved) {
+      throw new Error(`Failed to permanently update affiliate in database (${errors.join('; ')})`);
+    }
+
+    this.affiliates.set(id, updated);
 
     for (const ride of this.rides.values()) {
       if (ride.affiliateId === id) {
-        if (data.name !== undefined) ride.affiliateName = affiliate.name;
+        if (data.name !== undefined) ride.affiliateName = updated.name;
         await Promise.all([
           this.syncRideToSupabase(ride),
           this.syncRideToFirestore(ride)
@@ -1963,33 +2428,60 @@ class RideDatabase {
     }
 
     this.persistToDisk();
-    await Promise.all([
-      this.syncAffiliateToSupabase(affiliate),
-      this.syncAffiliateToFirestore(affiliate)
-    ]);
-    return affiliate;
+    return updated;
   }
 
   async deleteAffiliate(id: string): Promise<boolean> {
-    const deleted = this.affiliates.delete(id);
-    if (deleted) {
-      for (const ride of this.rides.values()) {
-        if (ride.affiliateId === id) {
-          ride.affiliateId = undefined;
-          ride.affiliateName = undefined;
-          await Promise.all([
-            this.syncRideToSupabase(ride),
-            this.syncRideToFirestore(ride)
-          ]);
+    const existing = this.affiliates.get(id);
+    if (!existing) return false;
+
+    const supabaseConfigured = isSupabaseConfigured();
+    const firestoreActive = Boolean(getFirestoreServer());
+    const errors: string[] = [];
+    let supabaseDeleted = false;
+    let supabaseTableMissing = false;
+    let firestoreDeleted = false;
+
+    if (supabaseConfigured) {
+      const spRes = await this.removeAffiliateFromSupabase(id);
+      supabaseDeleted = spRes.success;
+      supabaseTableMissing = Boolean(spRes.tableMissing);
+      if (!spRes.success) {
+        errors.push(`Supabase: ${spRes.error || 'Unknown error'}`);
+        if (!supabaseTableMissing || !firestoreActive) {
+          throw new Error(`Failed to delete affiliate from database (${errors.join('; ')})`);
         }
       }
-      this.persistToDisk();
-      await Promise.all([
-        this.deleteAffiliateFromSupabase(id),
-        this.deleteAffiliateFromFirestore(id)
-      ]);
     }
-    return deleted;
+
+    if (firestoreActive) {
+      const fsRes = await this.removeAffiliateFromFirestore(id);
+      firestoreDeleted = fsRes.success;
+      if (!fsRes.success) {
+        errors.push(`Firestore: ${fsRes.error || 'Unknown error'}`);
+        if (!supabaseDeleted) {
+          throw new Error(`Failed to delete affiliate from database (${errors.join('; ')})`);
+        }
+      }
+    }
+
+    if (supabaseConfigured && !supabaseDeleted && !firestoreDeleted) {
+      throw new Error(`Failed to delete affiliate from database (${errors.join('; ')})`);
+    }
+
+    this.affiliates.delete(id);
+    for (const ride of this.rides.values()) {
+      if (ride.affiliateId === id) {
+        ride.affiliateId = undefined;
+        ride.affiliateName = undefined;
+        await Promise.all([
+          this.syncRideToSupabase(ride),
+          this.syncRideToFirestore(ride)
+        ]);
+      }
+    }
+    this.persistToDisk();
+    return true;
   }
 
   private async fetchAllSupabaseRows(

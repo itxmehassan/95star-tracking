@@ -428,9 +428,14 @@ async function startServer() {
   // ==========================================
   // AFFILIATE MANAGEMENT APIS
   // ==========================================
-  app.get('/api/affiliates', requireAdminAuth, (_req: Request, res: Response) => {
-    const affiliates = db.getAllAffiliates();
-    res.json(affiliates);
+  app.get('/api/affiliates', requireAdminAuth, async (_req: Request, res: Response) => {
+    try {
+      const affiliates = await db.getAllAffiliatesSynced();
+      res.json(affiliates);
+    } catch (err: any) {
+      console.error('[API Get Affiliates Error]', err);
+      res.status(500).json({ error: err.message || 'Failed to load affiliates from database.' });
+    }
   });
 
   app.post('/api/affiliates', requireAdminAuth, async (req: Request, res: Response) => {

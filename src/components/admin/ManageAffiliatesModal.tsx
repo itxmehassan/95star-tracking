@@ -40,20 +40,26 @@ export default function ManageAffiliatesModal({ onClose, onAffiliatesUpdated }: 
 
   const contentAreaRef = useRef<HTMLDivElement>(null);
 
-  const loadAffiliates = async () => {
+  const loadAffiliates = async (options?: { preserveError?: boolean }) => {
     try {
       setLoading(true);
       const data = await fetchAffiliates();
       setAffiliates(data || []);
       ClientStorage.saveLocalAffiliates(data || []);
+      if (!options?.preserveError) {
+        setError(null);
+      }
+      return true;
     } catch (err: any) {
       console.error('Failed to load affiliates from database:', err);
       const local = ClientStorage.getLocalAffiliates();
       if (local && local.length > 0) {
         setAffiliates(local);
-      } else {
+      }
+      if (!options?.preserveError) {
         setError(err.message || 'Failed to load affiliates');
       }
+      return false;
     } finally {
       setLoading(false);
     }
@@ -131,8 +137,8 @@ export default function ManageAffiliatesModal({ onClose, onAffiliatesUpdated }: 
         setSuccessMessage(`Affiliate "${created.name}" created successfully.`);
       }
 
-      await loadAffiliates();
       resetForm();
+      await loadAffiliates({ preserveError: true });
       if (onAffiliatesUpdated) onAffiliatesUpdated();
       
       // Clear success notification after 4 seconds

@@ -161,76 +161,115 @@ export default function PassengerView({ token }: PassengerViewProps) {
         </div>
 
         {/* 6-Step Visual Progress Stepper with Timestamps */}
-        <div className="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-xs space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-5 sm:p-6 shadow-xs space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-[#0c2459]">
               Trip Progress
             </h3>
-            <span className="text-[11px] text-slate-400">
+            <span className="text-[11px] font-medium text-slate-500 tabular-nums">
               {isDone ? 'Completed' : `Stage ${Math.max(1, currentIndex + 1)} of 6`}
             </span>
           </div>
 
-          <div className="space-y-4 relative before:absolute before:left-3.5 before:top-3 before:bottom-3 before:w-0.5 before:bg-slate-100">
+          <div className="flex flex-col">
             {STATUS_SEQUENCE.map((statusKey, index) => {
               const isPast = currentIndex > index || (currentIndex === index && isDone);
               const isCurrent = currentStatus === statusKey && !isDone;
+              const isLast = index === STATUS_SEQUENCE.length - 1;
               
               const matchingEvent = (events || []).find((e: RideStatusEvent) => e.status === statusKey);
               const eventTime = matchingEvent?.startedAt ? formatStepTime(matchingEvent.startedAt) : null;
 
+              const prevIsPast = index > 0 && (currentIndex > index - 1 || (currentIndex === index - 1 && isDone));
+              const prevIsCurrent = index > 0 && currentStatus === STATUS_SEQUENCE[index - 1] && !isDone;
+              const prevLineClass = prevIsPast ? 'bg-emerald-300' : prevIsCurrent ? 'bg-blue-300' : 'bg-slate-200';
+              const currLineClass = isPast ? 'bg-emerald-300' : isCurrent ? 'bg-blue-300' : 'bg-slate-200';
+
               return (
-                <div key={statusKey} className="relative flex items-center justify-between pl-9 transition">
-                  {/* Step Dot / Icon */}
-                  <div className="absolute left-0 top-1/2 -translate-y-1/2 flex items-center justify-center">
-                    {isPast ? (
-                      <div className="w-7 h-7 rounded-full bg-emerald-50 text-emerald-600 border border-emerald-200 flex items-center justify-center shadow-xs">
+                <div key={statusKey} className="flex items-stretch gap-3">
+                  {/* Left Vertical Progression Track */}
+                  <div className="w-7 sm:w-8 shrink-0 flex flex-col items-center">
+                    {index > 0 ? (
+                      <div className={`w-0.5 h-3.5 ${prevLineClass}`} />
+                    ) : (
+                      <div className="h-3.5" />
+                    )}
+
+                    <div
+                      className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                        isPast
+                          ? 'bg-emerald-600 text-white'
+                          : isCurrent
+                          ? 'bg-[#0c2459] text-white ring-4 ring-blue-100'
+                          : 'bg-white text-slate-300 border border-slate-300'
+                      }`}
+                    >
+                      {isPast ? (
                         <CheckCircle2 className="w-4 h-4" />
-                      </div>
-                    ) : isCurrent ? (
-                      <div className="w-7 h-7 rounded-full bg-slate-900 text-white flex items-center justify-center shadow-sm">
-                        <div className="w-2.5 h-2.5 rounded-full bg-white animate-pulse" />
-                      </div>
-                    ) : (
-                      <div className="w-7 h-7 rounded-full bg-slate-50 text-slate-300 border border-slate-200 flex items-center justify-center">
+                      ) : isCurrent ? (
+                        <div className="w-2.5 h-2.5 rounded-full bg-white" />
+                      ) : (
                         <Circle className="w-3.5 h-3.5" />
+                      )}
+                    </div>
+
+                    {!isLast && (
+                      <div className={`w-0.5 flex-1 min-h-3 ${currLineClass}`} />
+                    )}
+                  </div>
+
+                  {/* Individual Stage Card */}
+                  <div className={`flex-1 min-w-0 ${!isLast ? 'pb-2.5 sm:pb-3' : ''}`}>
+                    <div
+                      className={`rounded-xl border px-3.5 py-3 sm:px-4 sm:py-3.5 flex items-center justify-between gap-3 transition-colors ${
+                        isCurrent
+                          ? 'bg-[#dbeafe] border-[#6094ef]'
+                          : isPast
+                          ? 'bg-emerald-50/90 border-emerald-300'
+                          : 'bg-slate-200/65 border-slate-300'
+                      }`}
+                    >
+                      {/* Step Label & Timing */}
+                      <div className="min-w-0">
+                        <span
+                          className={`text-sm block leading-snug ${
+                            isCurrent
+                              ? 'font-bold text-[#0c2459]'
+                              : isPast
+                              ? 'font-semibold text-slate-900'
+                              : 'font-medium text-slate-700'
+                          }`}
+                        >
+                          {index + 1}. {STATUS_LABELS[statusKey]}
+                        </span>
+                        {eventTime && (
+                          <span
+                            className={`text-xs font-mono tabular-nums font-medium block mt-0.5 ${
+                              isCurrent ? 'text-[#0d3b8c]' : 'text-slate-500'
+                            }`}
+                          >
+                            time {eventTime}
+                          </span>
+                        )}
                       </div>
-                    )}
-                  </div>
 
-                  {/* Step Label & Timing */}
-                  <div>
-                    <span className={`text-sm block ${
-                      isCurrent 
-                        ? 'font-black text-slate-900' 
-                        : isPast 
-                        ? 'font-bold text-slate-800' 
-                        : 'font-medium text-slate-400'
-                    }`}>
-                      {index + 1}. {STATUS_LABELS[statusKey]}
-                    </span>
-                    {eventTime && (
-                      <span className="text-xs text-blue-600 font-mono font-medium block mt-0.5">
-                        time {eventTime}
-                      </span>
-                    )}
-                  </div>
-
-                  {/* Status Indicator */}
-                  <div>
-                    {isPast ? (
-                      <span className="text-[11px] font-bold text-emerald-700">
-                        ✓ Complete
-                      </span>
-                    ) : isCurrent ? (
-                      <span className="text-[11px] font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded-full">
-                        ● Current
-                      </span>
-                    ) : (
-                      <span className="text-[11px] text-slate-300">
-                        Upcoming
-                      </span>
-                    )}
+                      {/* Status Indicator */}
+                      <div className="shrink-0">
+                        {isPast ? (
+                          <span className="text-[11px] font-bold text-emerald-700 whitespace-nowrap">
+                            ✓ Complete
+                          </span>
+                        ) : isCurrent ? (
+                          <span className="text-[11px] font-bold text-[#0c2459] bg-blue-100/90 border border-blue-200 px-2.5 py-0.5 rounded-md whitespace-nowrap">
+                            ● Current
+                          </span>
+                        ) : (
+                          <span className="text-[11px] font-medium text-slate-400 whitespace-nowrap">
+                            Upcoming
+                          </span>
+                        )}
+                      </div>
+                    </div>
                   </div>
                 </div>
               );
